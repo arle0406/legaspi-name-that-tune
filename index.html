@@ -1,1 +1,212 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Legaspi Name That Tune</title>
+<style>
+  body { font-family: Arial, sans-serif; background:#85CED1; margin:0; padding:16px; text-align:center; color:#123; }
+  .card { background:#fff; border:4px solid gold; border-radius:16px; max-width:520px; margin:16px auto; padding:20px; }
+  h1 { margin:8px 0; }
+  input { font-size:18px; padding:10px; width:85%; border-radius:10px; border:2px solid #85CED1; }
+  button { font-size:18px; padding:12px 18px; margin:6px; border:none; border-radius:12px; background:gold; cursor:pointer; font-weight:bold; }
+  .option { display:block; width:92%; margin:8px auto; background:#e8f7f7; border:2px solid #85CED1; }
+  .option.correct { background:#b6f0b6; }
+  .option.wrong { background:#f5b6b6; }
+  .option:disabled { opacity:0.85; }
+  #timer { font-size:34px; font-weight:bold; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:6px; border-bottom:1px solid #ddd; text-align:left; }
+  td.score { text-align:right; font-weight:bold; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🎵 Name That Tune 🎵</h1>
+  <div id="app">Loading...</div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyCnecmFkefx-vouOhV60JcRqn2fUidoKUE",
+  authDomain: "legaspi-family-2027-ny-quiz.firebaseapp.com",
+  projectId: "legaspi-family-2027-ny-quiz",
+  storageBucket: "legaspi-family-2027-ny-quiz.firebasestorage.app",
+  messagingSenderId: "3534250813",
+  appId: "1:3534250813:web:f745f391bdf952a08e9b54"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+const stateRef = db.collection("tuneState").doc("current");
+const QUESTION_SECONDS = 20;
+
+const questions = [
+  {audio:"audio/tune1.mp3", options:["Hotel California","Bohemian Rhapsody","Imagine","Hey Jude"], answer:"Bohemian Rhapsody"},
+  {audio:"audio/tune2.mp3", options:["Dancing Queen","Waterloo","Mamma Mia","Fernando"], answer:"Dancing Queen"},
+  {audio:"audio/tune3.mp3", options:["Billie Jean","Beat It","Thriller","Bad"], answer:"Thriller"},
+  {audio:"audio/tune4.mp3", options:["Shape of You","Perfect","Thinking Out Loud","Photograph"], answer:"Perfect"},
+  {audio:"audio/tune5.mp3", options:["Uptown Funk","Happy","All of Me","Counting Stars"], answer:"Uptown Funk"},
+  {audio:"audio/tune6.mp3", options:["Let It Be","Yesterday","Hey Jude","Come Together"], answer:"Hey Jude"},
+  {audio:"audio/tune7.mp3", options:["I Will Survive","Stayin' Alive","Disco Inferno","Le Freak"], answer:"Stayin' Alive"},
+  {audio:"audio/tune8.mp3", options:["Someone Like You","Hello","Rolling in the Deep","Set Fire to the Rain"], answer:"Hello"},
+  {audio:"audio/tune9.mp3", options:["Sweet Caroline","Piano Man","Your Song","Rocket Man"], answer:"Sweet Caroline"},
+  {audio:"audio/tune10.mp3", options:["Auld Lang Syne","Happy New Year","Celebration","We Are the Champions"], answer:"Happy New Year"}
+];
+
+let myName = localStorage.getItem("tuneName") || "";
+let state = null;
+let timerInt = null;
+
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;"); }
+function isHost(){ return state && state.host === myName; }
+
+async function join(claimHost){
+  const name = document.getElementById("nameInput").value.trim();
+  if(!name){ alert("Please enter your name"); return; }
+  myName = name;
+  localStorage.setItem("tuneName", name);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(stateRef);
+    let s = snap.exists ? snap.data() : {phase:"lobby", qIndex:0, host:"", players:{}, answers:{}, startedAt:0};
+    if(!s.players[name]) s.players[name] = {score:0};
+    if(claimHost && (!s.host || s.host === name)) s.host = name;
+    tx.set(stateRef, s);
+  });
+}
+
+async function hostUpdate(fn){
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(stateRef);
+    if(!snap.exists) return;
+    let s = snap.data();
+    fn(s);
+    tx.set(stateRef, s);
+  });
+}
+
+function startGame(){
+  hostUpdate(s => { s.phase="question"; s.qIndex=0; s.answers={}; s.startedAt=Date.now(); });
+}
+function reveal(){
+  hostUpdate(s => { if(s.phase==="question") s.phase="reveal"; });
+}
+function nextQuestion(){
+  hostUpdate(s => {
+    if(s.qIndex + 1 >= questions.length){ s.phase="finished"; }
+    else { s.qIndex++; s.phase="question"; s.answers={}; s.startedAt=Date.now(); }
+  });
+}
+function resetGame(){
+  if(!confirm("Reset the whole game and scores?")) return;
+  hostUpdate(s => {
+    s.phase="lobby"; s.qIndex=0; s.answers={}; s.startedAt=0;
+    Object.keys(s.players).forEach(n => s.players[n].score = 0);
+  });
+}
+
+async function answer(choice){
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(stateRef);
+    if(!snap.exists) return;
+    let s = snap.data();
+    if(s.phase !== "question" || s.answers[myName]) return;
+    const q = questions[s.qIndex];
+    const elapsed = (Date.now() - s.startedAt) / 1000;
+    const remaining = Math.max(0, QUESTION_SECONDS - elapsed);
+    const points = (choice === q.answer) ? Math.round(500 + 500 * remaining / QUESTION_SECONDS) : 0;
+    s.answers[myName] = {choice:choice, points:points};
+    s.players[myName].score += points;
+    tx.set(stateRef, s);
+  });
+}
+
+function leaderboard(){
+  const rows = Object.keys(state.players || {})
+    .sort((a,b) => state.players[b].score - state.players[a].score)
+    .map(n => "<tr><td>" + esc(n) + (n===state.host ? " 👑" : "") + "</td><td class='score'>" + state.players[n].score + "</td></tr>")
+    .join("");
+  return "<h3>Leaderboard</h3><table>" + rows + "</table>";
+}
+
+function render(){
+  const app = document.getElementById("app");
+  clearInterval(timerInt);
+  if(!state){ app.innerHTML = "Loading..."; return; }
+
+  if(!myName || !(state.players && state.players[myName])){
+    app.innerHTML =
+      "<p>Enter your name to join:</p>" +
+      "<input id='nameInput' value='" + esc(myName) + "' placeholder='Your name'><br>" +
+      "<button onclick='join(false)'>Join Game</button><br>" +
+      "<button onclick='join(true)'>Join as Host 👑</button>" +
+      (state.players && Object.keys(state.players).length ? leaderboard() : "");
+    return;
+  }
+
+  if(state.phase === "lobby"){
+    app.innerHTML = "<p>Welcome, <b>" + esc(myName) + "</b></p>" +
+      "<p>Waiting for the host to start...</p>" + leaderboard() +
+      (isHost() ? "<button onclick='startGame()'>▶ Start Game</button><br><button onclick='resetGame()'>Reset Scores</button>" : "");
+    return;
+  }
+
+  if(state.phase === "finished"){
+    app.innerHTML = "<h2>🏆 Final Results 🏆</h2>" + leaderboard() +
+      (isHost() ? "<button onclick='resetGame()'>Play Again (Reset)</button>" : "<p>Thanks for playing!</p>");
+    return;
+  }
+
+  const q = questions[state.qIndex];
+  const mine = state.answers ? state.answers[myName] : null;
+  let html = "<p>Song " + (state.qIndex+1) + " of " + questions.length + "</p>";
+
+  if(state.phase === "question"){
+    html += "<div id='timer'></div>";
+    html += "<audio id='clip' src='" + q.audio + "' preload='auto'></audio>";
+    html += "<button onclick=\"document.getElementById('clip').play()\">▶ Play Clip</button>";
+    html += "<p>What song is this?</p>";
+    q.options.forEach(opt => {
+      html += "<button class='option' " + (mine ? "disabled" : "") +
+        " onclick='answer(this.dataset.v)' data-v=\"" + esc(opt) + "\">" + esc(opt) + "</button>";
+    });
+    if(mine) html += "<p>Locked in: <b>" + esc(mine.choice) + "</b>. Waiting for reveal...</p>";
+    if(isHost()) html += "<button onclick='reveal()'>Reveal Answer</button>";
+    app.innerHTML = html;
+    const tick = () => {
+      const left = Math.ceil(QUESTION_SECONDS - (Date.now() - state.startedAt)/1000);
+      const el = document.getElementById("timer");
+      if(el) el.textContent = Math.max(0, left);
+      if(left <= 0 && isHost()){ clearInterval(timerInt); reveal(); }
+    };
+    tick();
+    timerInt = setInterval(tick, 250);
+    return;
+  }
+
+  if(state.phase === "reveal"){
+    html += "<h2>It was: " + esc(q.answer) + "</h2>";
+    q.options.forEach(opt => {
+      let cls = "option";
+      if(opt === q.answer) cls += " correct";
+      else if(mine && mine.choice === opt) cls += " wrong";
+      html += "<button class='" + cls + "' disabled>" + esc(opt) + "</button>";
+    });
+    html += mine ? "<p>You scored <b>" + mine.points + "</b> points</p>" : "<p>You didn't answer in time</p>";
+    html += leaderboard();
+    if(isHost()) html += "<button onclick='nextQuestion()'>" +
+      (state.qIndex + 1 >= questions.length ? "See Final Results" : "Next Song ▶") + "</button>";
+    app.innerHTML = html;
+    return;
+  }
+}
+
+stateRef.onSnapshot(snap => {
+  state = snap.exists ? snap.data() : {phase:"lobby", qIndex:0, host:"", players:{}, answers:{}, startedAt:0};
+  render();
+});
+</script>
+</body>
+</html>
